@@ -487,3 +487,103 @@ class TestNormalizeUsageIterations:
         result = normalize_usage(usage)
         assert result["cache_read_tokens"] == 2000
         assert result["cache_write_tokens"] == 25
+
+
+def make_rate_limit_event(status, resets_at=1767225600, rate_limit_type="five_hour", utilization=1.0):
+    info = MagicMock()
+    info.status = status
+    info.resets_at = resets_at
+    info.rate_limit_type = rate_limit_type
+    info.utilization = utilization
+    info.overage_status = None
+    msg = MagicMock()
+    type(msg).__name__ = "RateLimitEvent"
+    msg.rate_limit_info = info
+    return msg
+
+
+def make_error_result_message(api_error_status):
+    msg = make_result_message()
+    msg.is_error = True
+    msg.api_error_status = api_error_status
+    return msg
+
+
+class TestLimitResult:
+    def test_no_limit_signal(self):
+        from ansible_collections.aknochow.claude.plugins.modules.agent import flatten_messages
+
+        result = flatten_messages([make_assistant_message([make_text_block("ok")]), make_result_message()])
+        assert result["rate_limit"] is None
+        assert result["limit_reached"] is False
+        assert result["is_error"] is False
+        assert result["api_error_status"] is None
+
+    def test_rejected_rate_limit_event_is_a_reached_limit(self):
+        from ansible_collections.aknochow.claude.plugins.modules.agent import flatten_messages
+
+        result = flatten_messages([make_rate_limit_event("rejected"), make_result_message()])
+        assert result["rate_limit"] == {
+            "status": "rejected",
+            "resets_at": 1767225600,
+            "rate_limit_type": "five_hour",
+            "utilization": 1.0,
+            "overage_status": None,
+        }
+        assert result["limit_reached"] is True
+
+    def test_warning_is_reported_but_not_reached(self):
+        from ansible_collections.aknochow.claude.plugins.modules.agent import flatten_messages
+
+        result = flatten_messages([make_rate_limit_event("allowed_warning", utilization=0.9), make_result_message()])
+        assert result["rate_limit"]["status"] == "allowed_warning"
+        assert result["limit_reached"] is False
+
+    def test_error_result_with_429_is_a_reached_limit(self):
+        from ansible_collections.aknochow.claude.plugins.modules.agent import flatten_messages
+
+        result = flatten_messages([make_error_result_message(429)])
+        assert result["is_error"] is True
+        assert result["api_error_status"] == 429
+        assert result["limit_reached"] is True
+
+    def test_error_result_with_500_is_not_a_limit(self):
+        from ansible_collections.aknochow.claude.plugins.modules.agent import flatten_messages
+
+        result = flatten_messages([make_error_result_message(500)])
+        assert result["is_error"] is True
+        assert result["limit_reached"] is False
+
+
+class TestMainLimitFailure:
+    _install_fake_module = TestMain._install_fake_module
+
+    def _run_failing(self, mock_claude_agent_sdk, monkeypatch, events, error_text):
+        async def erroring_query(*, prompt, options):
+            for event in events:
+                yield event
+            raise mock_claude_agent_sdk.ClaudeSDKError(error_text)
+
+        mock_claude_agent_sdk.query = erroring_query
+        agent_module, fake_module = self._install_fake_module(
+            monkeypatch, dict(DEFAULT_MODULE_PARAMS), mock_claude_agent_sdk.query
+        )
+        agent_module.main()
+        fake_module.fail_json.assert_called_once()
+        return fake_module.fail_json.call_args.kwargs
+
+    def test_sdk_error_after_a_rejected_event_keeps_the_limit(self, mock_claude_agent_sdk, monkeypatch):
+        kwargs = self._run_failing(
+            mock_claude_agent_sdk, monkeypatch, [make_rate_limit_event("rejected")], "Command failed with exit code 1"
+        )
+        assert kwargs["limit_reached"] is True
+        assert kwargs["rate_limit"]["resets_at"] == 1767225600
+
+    def test_sdk_error_naming_a_usage_limit(self, mock_claude_agent_sdk, monkeypatch):
+        kwargs = self._run_failing(mock_claude_agent_sdk, monkeypatch, [], "Claude AI usage limit reached")
+        assert kwargs["limit_reached"] is True
+        assert kwargs["rate_limit"] is None
+
+    def test_other_sdk_error_is_not_a_limit(self, mock_claude_agent_sdk, monkeypatch):
+        kwargs = self._run_failing(mock_claude_agent_sdk, monkeypatch, [], "CLI not found")
+        assert kwargs["limit_reached"] is False

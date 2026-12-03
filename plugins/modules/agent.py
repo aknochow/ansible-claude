@@ -228,9 +228,10 @@ notes:
     rejection can also raise a C(claude_agent_sdk.ClaudeSDKError). This module
     returns the last C(RateLimitEvent) as RV(rate_limit) and sets
     RV(limit_reached) when that status is V(rejected), when
-    C(api_error_status) is V(429), or when an SDK error's message names a usage
-    or rate limit. It returns the same keys on a failed call, so a caller can tell
-    a limit apart from any other failure before retrying."
+    C(api_error_status) is V(429), or when an SDK error's message names a
+    usage, session, weekly or rate limit. It returns the same keys on a failed
+    call, so a caller can tell a limit apart from any other failure before
+    retrying."
 """
 
 EXAMPLES = r"""
@@ -454,7 +455,11 @@ def normalize_usage(usage):
 
 _RATE_LIMIT_FIELDS = ("status", "resets_at", "rate_limit_type", "utilization", "overage_status")
 # Matched against an SDK error's message only; the wording is not a stable API.
-_LIMIT_ERROR_RE = re.compile(r"(?i)usage limit|rate limit|\b429\b")
+# "Claude AI usage limit reached", "You've hit your session limit · resets
+# 1am", weekly limits, and API rate limits.
+_LIMIT_ERROR_RE = re.compile(
+    r"(?i)\b(?:usage|session|weekly|rate) limit|\bhit your [a-z ]{0,20}limit|\b429\b"
+)
 
 
 def rate_limit_dict(info):

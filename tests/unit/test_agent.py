@@ -579,8 +579,16 @@ class TestMainLimitFailure:
         assert kwargs["limit_reached"] is True
         assert kwargs["rate_limit"]["resets_at"] == 1767225600
 
-    def test_sdk_error_naming_a_usage_limit(self, mock_claude_agent_sdk, monkeypatch):
-        kwargs = self._run_failing(mock_claude_agent_sdk, monkeypatch, [], "Claude AI usage limit reached")
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "Claude AI usage limit reached",
+            "Claude Code returned an error result: You've hit your session limit · resets 1am (America/New_York)",
+            "You've hit your weekly limit",
+        ],
+    )
+    def test_sdk_error_naming_a_usage_limit(self, mock_claude_agent_sdk, monkeypatch, error):
+        kwargs = self._run_failing(mock_claude_agent_sdk, monkeypatch, [], error)
         assert kwargs["limit_reached"] is True
         assert kwargs["rate_limit"] is None
 

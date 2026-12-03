@@ -483,7 +483,8 @@ def limit_fields(messages, error_text=""):
     return dict(
         rate_limit=flat["rate_limit"],
         api_error_status=flat["api_error_status"],
-        limit_reached=limit_reached(flat["rate_limit"], flat["api_error_status"], error_text),
+        limit_reached=flat["limit_reached"]
+        or limit_reached(flat["rate_limit"], flat["api_error_status"], error_text),
     )
 
 
@@ -500,6 +501,7 @@ def flatten_messages(messages, parse_structured=False):
     structured = None
     is_error = False
     api_error_status = None
+    error_text = ""
     rate_limit = None
 
     for msg in messages:
@@ -524,6 +526,10 @@ def flatten_messages(messages, parse_structured=False):
             is_error = getattr(msg, "is_error", False) is True
             status = getattr(msg, "api_error_status", None)
             api_error_status = status if isinstance(status, int) else None
+            # An error result can name the limit with no HTTP status, e.g.
+            # "You've hit your session limit · resets 1am".
+            text = getattr(msg, "result", None)
+            error_text = text if is_error and isinstance(text, str) else ""
             cost_usd = getattr(msg, "total_cost_usd", None)
             usage = getattr(msg, "usage", None)
             result_stop_reason = getattr(msg, "stop_reason", None)
@@ -545,7 +551,7 @@ def flatten_messages(messages, parse_structured=False):
         is_error=is_error,
         api_error_status=api_error_status,
         rate_limit=rate_limit,
-        limit_reached=limit_reached(rate_limit, api_error_status),
+        limit_reached=limit_reached(rate_limit, api_error_status, error_text),
     )
     if structured is not None:
         result["structured"] = structured

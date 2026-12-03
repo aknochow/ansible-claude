@@ -39,4 +39,4 @@ def test_rate_limit_and_result_fields_the_agent_module_reads():
 
     assert "rate_limit_info" in {f.name for f in fields(RateLimitEvent)}
     assert set(_RATE_LIMIT_FIELDS) <= {f.name for f in fields(RateLimitInfo)}
-    assert {"is_error", "api_error_status"} <= {f.name for f in fields(ResultMessage)}
+    assert {"is_error", "api_error_status", "result"} <= {f.name for f in fields(ResultMessage)}

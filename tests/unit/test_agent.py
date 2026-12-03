@@ -502,14 +502,32 @@ def make_rate_limit_event(status, resets_at=1767225600, rate_limit_type="five_ho
     return msg
 
 
-def make_error_result_message(api_error_status):
+def make_error_result_message(api_error_status, result=None):
     msg = make_result_message()
     msg.is_error = True
     msg.api_error_status = api_error_status
+    msg.result = result
     return msg
 
 
 class TestLimitResult:
+    def test_error_result_naming_a_session_limit(self):
+        from ansible_collections.aknochow.claude.plugins.modules.agent import flatten_messages
+
+        msg = make_error_result_message(None, "You've hit your session limit · resets 1am (America/New_York)")
+        result = flatten_messages([msg])
+        assert result["is_error"] is True
+        assert result["limit_reached"] is True
+
+    def test_successful_result_text_is_not_a_limit(self):
+        from ansible_collections.aknochow.claude.plugins.modules.agent import flatten_messages
+
+        msg = make_result_message()
+        msg.is_error = False
+        msg.api_error_status = None
+        msg.result = "The diff changes the usage limit message."
+        assert flatten_messages([msg])["limit_reached"] is False
+
     def test_no_limit_signal(self):
         from ansible_collections.aknochow.claude.plugins.modules.agent import flatten_messages
 
@@ -591,6 +609,23 @@ class TestMainLimitFailure:
         kwargs = self._run_failing(mock_claude_agent_sdk, monkeypatch, [], error)
         assert kwargs["limit_reached"] is True
         assert kwargs["rate_limit"] is None
+
+    def test_timeout_after_a_rejected_event_keeps_the_limit(self, mock_claude_agent_sdk, monkeypatch):
+        import asyncio
+
+        async def hanging_query(*, prompt, options):
+            yield make_rate_limit_event("rejected")
+            await asyncio.sleep(10)
+
+        mock_claude_agent_sdk.query = hanging_query
+        params = dict(DEFAULT_MODULE_PARAMS, timeout=0.05)
+        agent_module, fake_module = self._install_fake_module(monkeypatch, params, mock_claude_agent_sdk.query)
+        agent_module.main()
+        fake_module.fail_json.assert_called_once()
+        kwargs = fake_module.fail_json.call_args.kwargs
+        assert "timed out" in kwargs["msg"]
+        assert kwargs["limit_reached"] is True
+        assert kwargs["rate_limit"]["status"] == "rejected"
 
     def test_other_sdk_error_is_not_a_limit(self, mock_claude_agent_sdk, monkeypatch):
         kwargs = self._run_failing(mock_claude_agent_sdk, monkeypatch, [], "CLI not found")

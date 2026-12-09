@@ -603,6 +603,9 @@ class TestMainLimitFailure:
             "Claude AI usage limit reached",
             "Claude Code returned an error result: You've hit your session limit · resets 1am (America/New_York)",
             "You've hit your weekly limit",
+            "API Error: 429 rate-limit exceeded",
+            "Error code: rate_limit_error",
+            "ratelimit reached",
         ],
     )
     def test_sdk_error_naming_a_usage_limit(self, mock_claude_agent_sdk, monkeypatch, error):

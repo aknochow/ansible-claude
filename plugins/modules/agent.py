@@ -454,11 +454,13 @@ def normalize_usage(usage):
 
 
 _RATE_LIMIT_FIELDS = ("status", "resets_at", "rate_limit_type", "utilization", "overage_status")
-# Matched against an SDK error's message only; the wording is not a stable API.
+# Matched against an SDK error's message or an error result's text; the
+# wording is not a stable API.
 # "Claude AI usage limit reached", "You've hit your session limit · resets
-# 1am", weekly limits, and API rate limits.
+# 1am", weekly limits, and API rate limits (rate limit, rate-limit,
+# rate_limit_error).
 _LIMIT_ERROR_RE = re.compile(
-    r"(?i)\b(?:usage|session|weekly|rate) limit|\bhit your [a-z ]{0,20}limit|\b429\b"
+    r"(?i)\b(?:usage|session|weekly) limit|\brate[ _-]?limit|\bhit your [a-z ]{0,20}limit|\b429\b"
 )
 
 

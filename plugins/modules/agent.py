@@ -457,10 +457,10 @@ _RATE_LIMIT_FIELDS = ("status", "resets_at", "rate_limit_type", "utilization", "
 # Matched against an SDK error's message or an error result's text; the
 # wording is not a stable API.
 # "Claude AI usage limit reached", "You've hit your session limit · resets
-# 1am", weekly limits, and API rate limits (rate limit, rate-limit,
-# rate_limit_error).
+# 1am", weekly limits, and API rate limits. A space, hyphen, underscore or
+# nothing may join the words (rate-limit, rate_limit_error, usage_limit).
 _LIMIT_ERROR_RE = re.compile(
-    r"(?i)\b(?:usage|session|weekly) limit|\brate[ _-]?limit|\bhit your [a-z ]{0,20}limit|\b429\b"
+    r"(?i)\b(?:usage|session|weekly|rate)[ _-]?limit|\bhit your [a-z ]{0,20}limit|\b429\b"
 )
 
 

@@ -606,6 +606,9 @@ class TestMainLimitFailure:
             "API Error: 429 rate-limit exceeded",
             "Error code: rate_limit_error",
             "ratelimit reached",
+            "usage-limit reached",
+            "session_limit_exceeded",
+            "weekly-limit hit",
         ],
     )
     def test_sdk_error_naming_a_usage_limit(self, mock_claude_agent_sdk, monkeypatch, error):

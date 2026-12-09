@@ -220,16 +220,18 @@ notes:
     under O(setting_sources). O(timeout) bounds the damage if a host hits this
     regardless."
   - "Rate-limit exhaustion was not reproduced live (it would require actually
-    exhausting the subscription's quota, which this module's own testing
-    deliberately avoided). Based on the SDK's typed surface: a hard rejection
-    raises as a subclass of C(claude_agent_sdk.ClaudeSDKError) which this module
-    catches and reports via C(fail_json) with the SDK's message text; a
-    softer/approaching-limit signal streams as a C(RateLimitEvent) with
-    C(status) of V(allowed_warning) or V(rejected), and a failing turn's
-    C(ResultMessage) may carry C(api_error_status) (e.g. V(429)). This module
-    does not currently special-case rate-limit errors -- they surface as a
-    generic failure message; treat any M(aknochow.claude.agent) failure as worth inspecting for
-    a 429/rate-limit signature before retrying in a loop."
+    exhausting the subscription's quota). From the SDK's typed surface: the CLI
+    streams a C(RateLimitEvent) whenever the limit status changes, and a live
+    call also got one at the start
+    (V(allowed), V(allowed_warning), V(rejected)), and a failing turn's
+    C(ResultMessage) may carry C(api_error_status) (for example V(429)). A hard
+    rejection can also raise a C(claude_agent_sdk.ClaudeSDKError). This module
+    returns the last C(RateLimitEvent) as RV(rate_limit) and sets
+    RV(limit_reached) when that status is V(rejected), when
+    C(api_error_status) is V(429), or when an SDK error's message names a
+    usage, session, weekly or rate limit. It returns the same keys on a failed
+    call, so a caller can tell a limit apart from any other failure before
+    retrying."
 """
 
 EXAMPLES = r"""
@@ -301,6 +303,44 @@ cost_usd:
   description: Total cost in USD for the query, as reported by the SDK's result message.
   type: float
   returned: always
+is_error:
+  description: The SDK's result message reported an error for this query.
+  type: bool
+  returned: always
+api_error_status:
+  description: HTTP status of the failing API call (for example V(429)) when RV(is_error) is true.
+  type: int
+  returned: always
+rate_limit:
+  description:
+    - The last C(RateLimitEvent) the CLI streamed, or V(null) when it sent none.
+    - The CLI sends one when the limit status changes. A live call on a
+      subscription login also got one at the start, with status V(allowed).
+      V(null) does not mean the account has headroom.
+  type: dict
+  returned: always
+  contains:
+    status:
+      description: V(allowed), V(allowed_warning), or V(rejected).
+      type: str
+    resets_at:
+      description: Unix time when the limit window resets.
+      type: int
+    rate_limit_type:
+      description: Which limit window applies.
+      type: str
+    utilization:
+      description: Fraction of the limit used, 0.0 to 1.0.
+      type: float
+    overage_status:
+      description: Status of pay-as-you-go overage, when the account has it.
+      type: str
+limit_reached:
+  description:
+    - True when the query hit a usage or rate limit.
+    - Also returned when the module fails, with RV(rate_limit) and RV(api_error_status).
+  type: bool
+  returned: always
 usage:
   description: Raw usage dict verbatim from the SDK's result message.
   type: dict
@@ -335,6 +375,7 @@ usage_normalized:
 """
 
 import asyncio
+import re
 
 from ansible.module_utils.basic import AnsibleModule
 
@@ -412,6 +453,43 @@ def normalize_usage(usage):
     )
 
 
+_RATE_LIMIT_FIELDS = ("status", "resets_at", "rate_limit_type", "utilization", "overage_status")
+# Matched against an SDK error's message or an error result's text; the
+# wording is not a stable API.
+# "Claude AI usage limit reached", "You've hit your session limit · resets
+# 1am", weekly limits, and API rate limits. A space, hyphen, underscore or
+# nothing may join the words (rate-limit, rate_limit_error, usage_limit).
+_LIMIT_ERROR_RE = re.compile(
+    r"(?i)\b(?:usage|session|weekly|rate)[ _-]?limit|\bhit your [a-z ]{0,20}limit|\b429\b"
+)
+
+
+def rate_limit_dict(info):
+    """The modeled fields of a RateLimitInfo. ``raw`` is left out on purpose."""
+    if info is None:
+        return None
+    return {name: getattr(info, name, None) for name in _RATE_LIMIT_FIELDS}
+
+
+def limit_reached(rate_limit, api_error_status, error_text=""):
+    if rate_limit and rate_limit.get("status") == "rejected":
+        return True
+    if api_error_status == 429:
+        return True
+    return bool(error_text and _LIMIT_ERROR_RE.search(error_text))
+
+
+def limit_fields(messages, error_text=""):
+    """The limit keys of flatten_messages, for a call that failed part way."""
+    flat = flatten_messages(messages)
+    return dict(
+        rate_limit=flat["rate_limit"],
+        api_error_status=flat["api_error_status"],
+        limit_reached=flat["limit_reached"]
+        or limit_reached(flat["rate_limit"], flat["api_error_status"], error_text),
+    )
+
+
 def flatten_messages(messages, parse_structured=False):
     """Flatten a list of SDK messages (AssistantMessage/ResultMessage/...) into
     this collection's standard return shape.
@@ -423,6 +501,10 @@ def flatten_messages(messages, parse_structured=False):
     cost_usd = None
     usage = None
     structured = None
+    is_error = False
+    api_error_status = None
+    error_text = ""
+    rate_limit = None
 
     for msg in messages:
         msg_type = type(msg).__name__
@@ -439,7 +521,17 @@ def flatten_messages(messages, parse_structured=False):
             if getattr(msg, "stop_reason", None):
                 stop_reason = msg.stop_reason
 
+        elif msg_type == "RateLimitEvent":
+            rate_limit = rate_limit_dict(getattr(msg, "rate_limit_info", None))
+
         elif msg_type == "ResultMessage":
+            is_error = getattr(msg, "is_error", False) is True
+            status = getattr(msg, "api_error_status", None)
+            api_error_status = status if isinstance(status, int) else None
+            # An error result can name the limit with no HTTP status, e.g.
+            # "You've hit your session limit · resets 1am".
+            text = getattr(msg, "result", None)
+            error_text = text if is_error and isinstance(text, str) else ""
             cost_usd = getattr(msg, "total_cost_usd", None)
             usage = getattr(msg, "usage", None)
             result_stop_reason = getattr(msg, "stop_reason", None)
@@ -458,6 +550,10 @@ def flatten_messages(messages, parse_structured=False):
         cost_usd=cost_usd,
         usage=usage or {},
         usage_normalized=normalize_usage(usage),
+        is_error=is_error,
+        api_error_status=api_error_status,
+        rate_limit=rate_limit,
+        limit_reached=limit_reached(rate_limit, api_error_status, error_text),
     )
     if structured is not None:
         result["structured"] = structured
@@ -487,8 +583,10 @@ def build_options(module, ClaudeAgentOptions):
     return ClaudeAgentOptions(**kwargs)
 
 
-async def run_query(prompt, options, query_fn):
-    messages = []
+async def run_query(prompt, options, query_fn, messages=None):
+    """Collect every message. Pass ``messages`` to keep them when the query raises."""
+    if messages is None:
+        messages = []
     async for message in query_fn(prompt=prompt, options=options):
         messages.append(message)
     return messages
@@ -540,20 +638,22 @@ def main():
     prompt = module.params["prompt"]
     timeout = module.params["timeout"]
 
+    messages = []
     try:
-        messages = asyncio.run(
-            asyncio.wait_for(run_query(prompt, options, query), timeout=timeout)
+        asyncio.run(
+            asyncio.wait_for(run_query(prompt, options, query, messages), timeout=timeout)
         )
     except asyncio.TimeoutError:
         module.fail_json(
             msg=f"aknochow.claude.agent timed out after {timeout} seconds waiting on "
             "the Claude Agent SDK/CLI subprocess. This does not consume subscription "
             "usage, but a hung CLI subprocess may still be running -- check for "
-            "orphaned 'claude' processes on this host."
+            "orphaned 'claude' processes on this host.",
+            **limit_fields(messages),
         )
         return
     except ClaudeSDKError as e:
-        module.fail_json(msg=f"Claude Agent SDK error: {e}")
+        module.fail_json(msg=f"Claude Agent SDK error: {e}", **limit_fields(messages, str(e)))
         return
 
     # A query call never mutates infrastructure state -- it's a query, same
